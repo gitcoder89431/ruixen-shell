@@ -10,6 +10,8 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd -- "$script_dir/.." && pwd)"
 barpanel_qml="$repo_dir/bars/v2/ruixen.bar/BarPanel.qml"
 workspaces_qml="$repo_dir/bars/widgets/ruixen.workspaces/Workspaces.qml"
+build_shell_json="$repo_dir/lib/build-shell-json.sh"
+merge_uninstall_bar="$repo_dir/lib/merge-uninstall-bar.sh"
 
 pass=0
 fail_count=0
@@ -53,6 +55,26 @@ check "ruixen.workspaces no longer reads the global Hyprland.focusedWorkspace si
 
 check "ruixen.workspaces dispatches through Hyprland.dispatch directly, not a hyprctl shellout" \
   "$(grep -c 'Hyprland\.dispatch(".*")' "$workspaces_qml" || true)" "2"
+
+# Omarchy 4.5+ shell.json has six bar.layout sections (left,
+# centerBegin, center, centerEnd, tray, right), not three -- the
+# install/uninstall foreign-widget carry-over logic used to only walk
+# three, silently dropping anything a native bar had placed in the
+# other three on takeover. tests/shell-json-merge.sh and
+# tests/merge-uninstall-bar.sh cover the live behavior; these are just
+# the static "did the six-region walk actually land in the source"
+# guards.
+check "build-shell-json.sh flattenRegions walks all six real bar sections" \
+  "$(grep -c '"left","centerBegin","center","centerEnd","tray","right"' "$build_shell_json" || true)" "1"
+
+check "build-shell-json.sh maps centerBegin/centerEnd/tray onto a Ruixen region on carry-over" \
+  "$(grep -c "def toRuixenRegion" "$build_shell_json" || true)" "1"
+
+check "merge-uninstall-bar.sh flattenRegions walks all six real bar sections" \
+  "$(grep -c '"left","centerBegin","center","centerEnd","tray","right"' "$merge_uninstall_bar" || true)" "1"
+
+check "merge-uninstall-bar.sh restores a widget to its true original native region, not just currentBar region" \
+  "$(grep -c "baselineRegion" "$merge_uninstall_bar" || true)" "4"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail_count"
 [[ "$fail_count" -eq 0 ]]

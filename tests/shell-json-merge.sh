@@ -527,6 +527,48 @@ check "first takeover: superseded stock widgets are dropped, not carried" \
 out14b="$(printf '%s' "$out14" | "$build")"
 check "first takeover: re-merging the carried-over result is a no-op" "$out14b" "$out14"
 
+# --- Case 14c (issue #116): a first takeover over a real 4.5+ native
+# bar, whose default layout alone already uses all six real sections
+# (left, centerBegin, center, centerEnd, tray, right) -- confirmed
+# against the tagged omacom/omarchy v4.6.1 shell contract doc's own
+# example. Before this fix, flattenRegions only walked three of the
+# six, so centerBegin/centerEnd/tray entries never even reached the
+# $foreign candidate list -- silently dropped, not carried.
+six_region_bar='{
+  "version": 1,
+  "bar": {
+    "id": "omarchy.bar",
+    "position": "top",
+    "layout": {
+      "left":        [ { "id": "omarchy.menu" } ],
+      "centerBegin": [ { "id": "local.indicators-extra" } ],
+      "center":      [ { "id": "omarchy.clock" } ],
+      "centerEnd":   [ { "id": "local.weather-plus", "units": "metric" } ],
+      "tray":        [ { "id": "local.tray-extra" } ],
+      "right":       [ { "id": "omarchy.tray" }, { "id": "local.vpn" } ]
+    }
+  },
+  "plugins": []
+}'
+out14c="$(printf '%s' "$six_region_bar" | "$build")"
+check "six-region takeover: bar.id becomes ruixen.bar" \
+  "$(jq -r '.bar.id' <<<"$out14c")" "ruixen.bar"
+check "six-region takeover: centerBegin entry carried into center" \
+  "$(jq -c '.bar.layout.center | map(.id) | index("local.indicators-extra")' <<<"$out14c" | grep -c null || true)" "0"
+check "six-region takeover: centerEnd entry carried into center, settings intact" \
+  "$(jq -c '.bar.layout.center[] | select(.id == "local.weather-plus")' <<<"$out14c")" \
+  '{"id":"local.weather-plus","units":"metric"}'
+check "six-region takeover: tray-section entry carried into right" \
+  "$(jq -c '.bar.layout.right | map(.id) | index("local.tray-extra")' <<<"$out14c" | grep -c null || true)" "0"
+check "six-region takeover: plain right-section entry still carried into right" \
+  "$(jq -c '.bar.layout.right | map(.id) | index("local.vpn")' <<<"$out14c" | grep -c null || true)" "0"
+check "six-region takeover: no stray centerBegin/centerEnd/tray keys leak into ruixen's own layout" \
+  "$(jq -c '.bar.layout | keys | sort' <<<"$out14c")" '["center","left","right"]'
+
+# --- Case 14d: re-merging the six-region carry-over is also a no-op
+out14d="$(printf '%s' "$out14c" | "$build")"
+check "six-region takeover: re-merging the carried-over result is a no-op" "$out14d" "$out14c"
+
 # --- Case 5: invalid JSON input is rejected, not silently swallowed
 if printf 'not json at all' | "$build" >/dev/null 2>&1; then
   printf 'FAIL - invalid JSON input should not succeed\n'

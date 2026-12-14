@@ -78,6 +78,37 @@ check "moved third-party widget: gone from its old region" \
 check "moved third-party widget: present in its new region, not duplicated" \
   "$(jq -c '.layout.center' <<<"$out")" '[{"id":"test.thirdparty.left"}]'
 
+# --- Case (issue #116): the real native shell.json contract has six
+# sections. pristineBar here is install.sh own untouched pre-ruixen
+# snapshot, so it genuinely can have widgets sitting in centerBegin/
+# centerEnd/tray -- a widget never touched while Ruixen was active
+# must restore to that EXACT original section, not just wherever
+# Ruixen happened to bucket it on install. ---------------------------
+out="$(run_merge \
+  '{"id":"omarchy.bar","layout":{"left":[],"centerBegin":[{"id":"local.indicators-extra"}],"center":[],"centerEnd":[{"id":"local.weather-plus","units":"metric"}],"tray":[{"id":"local.tray-extra"}],"right":[]}}' \
+  '{"layout":{"left":[],"center":[{"id":"local.indicators-extra"},{"id":"local.weather-plus","units":"metric"}],"right":[{"id":"local.tray-extra"}]}}')"
+check "six-region restore: untouched centerBegin widget restores to centerBegin, not plain center" \
+  "$(jq -c '.layout.centerBegin' <<<"$out")" '[{"id":"local.indicators-extra"}]'
+check "six-region restore: untouched centerEnd widget restores to centerEnd with settings intact" \
+  "$(jq -c '.layout.centerEnd' <<<"$out")" '[{"id":"local.weather-plus","units":"metric"}]'
+check "six-region restore: untouched tray-section widget restores to tray, not plain right" \
+  "$(jq -c '.layout.tray' <<<"$out")" '[{"id":"local.tray-extra"}]'
+check "six-region restore: plain center/right stay empty (nothing stuck there)" \
+  "$(jq -c '[.layout.center, .layout.right]' <<<"$out")" '[[],[]]'
+
+# --- Case (issue #116): a widget that started in a native-only
+# section (centerBegin) but was DELIBERATELY DRAGGED to a different
+# Ruixen region (right) while Ruixen was active -- the move must be
+# honored (current region wins), even though that means losing the
+# finer-grained native distinction for this one widget. -------------
+out="$(run_merge \
+  '{"id":"omarchy.bar","layout":{"left":[],"centerBegin":[{"id":"local.moved-widget"}],"center":[],"right":[]}}' \
+  '{"layout":{"left":[],"center":[],"right":[{"id":"local.moved-widget"}]}}')"
+check "six-region restore: a widget dragged out of centerBegin while active restores to its NEW region" \
+  "$(jq -c '.layout.right' <<<"$out")" '[{"id":"local.moved-widget"}]'
+check "six-region restore: dragged widget is not duplicated back into centerBegin" \
+  "$(jq -c '.layout.centerBegin' <<<"$out")" '[]'
+
 # --- Case: inline settings changed while Ruixen was active -- the
 # CURRENT settings must win, not the stale baseline ones. A naive
 # per-region-only merge also gets this wrong (same real bug as above,

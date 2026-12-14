@@ -184,8 +184,32 @@ jq -n \
   # -- the two scripts are mirror images of each other (that one carries
   # foreign entries OUT of Ruixen own layout on uninstall, this one
   # carries them IN on install), so they walk a layout the same way.
+  #
+  # Issue #116: the real native shell.json contract (4.5+) has SIX
+  # sections -- left, centerBegin, center, centerEnd, tray, right -- not
+  # three. Walking only three here used to mean a fresh install over a
+  # stock 4.5+ default bar (which places omarchy.indicators in
+  # centerBegin and omarchy.weather in centerEnd out of the box) would
+  # silently drop both: flattenRegions never saw them, so they never
+  # even reached the $foreign candidate list below.
   def flattenRegions:
-    [ ("left","center","right") as $r | (.layout[$r] // [])[] | {region: $r, entry: .} ];
+    [ ("left","centerBegin","center","centerEnd","tray","right") as $r
+      | (.layout[$r] // [])[] | {region: $r, entry: .} ];
+
+  # Ruixen own canonical layout only ever uses left/center/right --
+  # it does not need a visual six-region layout of its own (centerBegin/
+  # centerEnd read as "still center-ish", tray as "where Ruixen own
+  # tray widget already lives, in right"). This is placement only, not
+  # a claim that Ruixen three regions reproduce the native visual
+  # layout -- see CUSTOMIZATION.md and issue #116 own acceptance criteria.
+  # merge-uninstall-bar.sh does NOT need the inverse of this mapping: it
+  # recovers the true original region straight from install.sh own
+  # untouched shell.json.pre-ruixen snapshot instead, so round-tripping
+  # through this mapping never has to be lossless on its own.
+  def toRuixenRegion:
+    if . == "centerBegin" or . == "centerEnd" then "center"
+    elif . == "tray" then "right"
+    else . end;
 
   # bar: only installed fresh the first time ruixen.bar takes over the
   # bar slot (no bar yet, or some other bar active). Once ruixen.bar
@@ -249,10 +273,11 @@ jq -n \
               | select($id == null
                   or (($canonicalIds | index($id)) == null
                       and ($supersededIds | index($id)) == null)))) as $foreign
+       | ($foreign | map({region: (.region | toRuixenRegion), entry: .entry})) as $foreignMapped
        | reduce ("left","center","right") as $region
            ($ruixenBar;
              .layout[$region] = ((.layout[$region] // [])
-               + [$foreign[] | select(.region == $region) | .entry]))
+               + [$foreignMapped[] | select(.region == $region) | .entry]))
      else $ruixenBar end) as $ruixenBarWithForeign
 
   | (if ($existing.bar.id // "") == "ruixen.bar" then $existing.bar else $ruixenBarWithForeign end) as $ownedBar

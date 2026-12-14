@@ -88,8 +88,27 @@ jq -n \
   def uniqueInOrder:
     reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
 
+  # Issue #116: the real native shell.json contract (4.5+) has SIX
+  # sections -- left, centerBegin, center, centerEnd, tray, right -- not
+  # three. pristineBar is install.sh own untouched shell.json.pre-ruixen
+  # snapshot, so it can genuinely have widgets sitting in any of the
+  # three this used to skip; currentBar never does (Ruixen own layout
+  # only ever uses left/center/right), so walking all six here is a
+  # no-op for currentBar and the real fix for pristineBar.
   def flattenRegions:
-    [ ("left","center","right") as $r | (.layout[$r] // [])[] | {region: $r, entry: .} ];
+    [ ("left","centerBegin","center","centerEnd","tray","right") as $r
+      | (.layout[$r] // [])[] | {region: $r, entry: .} ];
+
+  # The same placement mapping lib/build-shell-json.sh own toRuixenRegion
+  # uses on install, needed here only to detect whether the user actively
+  # MOVED a foreign widget to a different Ruixen region while Ruixen was
+  # active (current region does not match baseline native region mapped
+  # through this) -- not to recover the true native region itself, which
+  # comes straight from pristineBar below instead.
+  def toRuixenRegion:
+    if . == "centerBegin" or . == "centerEnd" then "center"
+    elif . == "tray" then "right"
+    else . end;
 
   def taggedById:
     map(select(.entry.id != null)) | INDEX(.entry.id);
@@ -116,9 +135,30 @@ jq -n \
     # index the ARRAY, not the id being tested -- caught live while
     # testing this exact function, not assumed: it fails with "Cannot
     # index array with string ("id")" every time without the capture.
+    #
+    # The REGION is resolved separately from the entry content, and
+    # deliberately does not always just follow whichever side won the
+    # content: baseline is the one place a true native centerBegin/
+    # centerEnd/tray region is ever recorded (currentBar structurally
+    # cannot hold one), so it wins the region UNLESS the user visibly
+    # moved the widget to a different Ruixen region while active --
+    # detected by comparing current region against baseline native
+    # region mapped through the same install-side toRuixenRegion. A
+    # widget never touched restores to its exact original native
+    # section; one the user dragged elsewhere restores into that plain
+    # left/center/right choice instead, honoring the deliberate move
+    # at the cost of the finer-grained native distinction only in that
+    # one case.
     | ([ $allIdsInOrder[] | . as $id
         | select(($ownedIds | index($id)) == null)
-        | (if $currentById[$id] != null then $currentById[$id] else $baselineById[$id] end)
+        | (if $currentById[$id] != null then $currentById[$id].entry else $baselineById[$id].entry end) as $finalEntry
+        | ($baselineById[$id].region) as $baselineRegion
+        | ($currentById[$id].region) as $currentRegion
+        | (if $baselineRegion != null and $currentRegion != null then
+             (if ($baselineRegion | toRuixenRegion) == $currentRegion then $baselineRegion else $currentRegion end)
+           elif $baselineRegion != null then $baselineRegion
+           else $currentRegion end) as $finalRegion
+        | { region: $finalRegion, entry: $finalEntry }
       ]) as $resolvedNamedEntries
 
     | ($baselineFlat | map(select(.entry.id == null))) as $baselineIdless
@@ -126,12 +166,16 @@ jq -n \
 
     | ($resolvedNamedEntries + $baselineIdless + $currentIdless) as $allResolved
 
+    # Output every region pristineBar.layout originally had (so a
+    # genuinely native centerBegin/centerEnd/tray section round-trips
+    # as itself, not just whatever Ruixen happened to bucket it into),
+    # plus left/center/right unconditionally -- every id this function
+    # can ever place something into resolves to one of those five, or
+    # one of pristineBar own original keys, so this set always covers
+    # every resolved region with nothing left stranded outside it.
+    | (($pristineBar.layout | keys) + ["left","center","right"] | unique) as $outputRegions
     | $pristineBar
-      + { layout: {
-            left: [$allResolved[] | select(.region == "left") | .entry],
-            center: [$allResolved[] | select(.region == "center") | .entry],
-            right: [$allResolved[] | select(.region == "right") | .entry]
-          }
-        }
+      + { layout: (reduce $outputRegions[] as $region
+            ({}; . + { ($region): [$allResolved[] | select(.region == $region) | .entry] })) }
   end
   '

@@ -12,6 +12,10 @@ barpanel_qml="$repo_dir/bars/v2/ruixen.bar/BarPanel.qml"
 workspaces_qml="$repo_dir/bars/widgets/ruixen.workspaces/Workspaces.qml"
 build_shell_json="$repo_dir/lib/build-shell-json.sh"
 merge_uninstall_bar="$repo_dir/lib/merge-uninstall-bar.sh"
+notification_service_qml="$repo_dir/bars/widgets/ruixen.notch/NotificationService.qml"
+notification_model_js="$repo_dir/bars/widgets/ruixen.notch/NotificationModel.js"
+clipboard_content_qml="$repo_dir/ruixen.launcher/extensions/clipboard/ClipboardContent.qml"
+clipboard_history_js="$repo_dir/ruixen.launcher/extensions/clipboard/ClipboardHistory.js"
 
 pass=0
 fail_count=0
@@ -75,6 +79,30 @@ check "merge-uninstall-bar.sh flattenRegions walks all six real bar sections" \
 
 check "merge-uninstall-bar.sh restores a widget to its true original native region, not just currentBar region" \
   "$(grep -c "baselineRegion" "$merge_uninstall_bar" || true)" "4"
+
+# Omarchy 4.5+'s real notification service persists live.json/
+# history.json (each one JSON array) instead of a per-notification file
+# across a live-popup directory plus a history/ subdirectory (confirmed
+# against the real 4.6.1 install's own Store.js).
+check "NotificationService.qml reads live.json/history.json, not the old history/ subdirectory" \
+  "$(grep -c "historyDir" "$notification_service_qml" || true)" "0"
+
+check "NotificationService.qml watches both files directly instead of sweeping on a timer" \
+  "$(grep -c "id: liveFileView\|id: historyFileView" "$notification_service_qml" || true)" "2"
+
+check "NotificationModel.js uses the row's own native key, not a synthesized timestamp-originalId one" \
+  "$(grep -c "function rowKey" "$notification_model_js" || true)" "0"
+
+# Omarchy 4.6.1's own clipboard service (confirmed against the real
+# install's Clipboard.qml) neither watches clipboard-history.json for
+# external edits nor exposes a deletion IPC target -- rewriting that
+# shared file directly on delete (the old mechanism) could silently
+# lose the edit to the native service's own next write.
+check "ClipboardContent.qml no longer rewrites the shared clipboard-history.json on delete" \
+  "$(grep -c "os.replace(tmp, history)" "$clipboard_content_qml" || true)" "0"
+
+check "ClipboardHistory.js hides a deleted entry via its own state instead" \
+  "$(grep -c "function hideEntry" "$clipboard_history_js" || true)" "1"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail_count"
 [[ "$fail_count" -eq 0 ]]

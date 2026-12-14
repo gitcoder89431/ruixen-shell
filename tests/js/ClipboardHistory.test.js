@@ -158,6 +158,33 @@ check("togglePinned: stores the raw image entry shape, including qr",
   { type: "image", path: "/x/clipboard-images/a.png", mime: "image/png", capturedAt: "", qr: "https://omarchy.org" });
 check("isPinned: true once pinned", M.isPinned(M.togglePinned({}, mixed[0]), mixed[0]), true);
 
+// ---- hidden entries (issue #116): delete no longer rewrites the
+// shared native clipboard-history.json (Omarchy's own clipboard
+// service neither watches it for external edits nor exposes a
+// deletion IPC target), so a "delete" filters an entry out of this
+// view instead, via the same entryKey() identity as pinning. --------
+
+check("isHidden: false for an empty stats object", M.isHidden({}, mixed[0]), false);
+check("hideEntry: hides, keyed by entryKey", Object.keys(M.hideEntry({}, mixed[0])), [M.entryKey(mixed[0])]);
+check("isHidden: true once hidden", M.isHidden(M.hideEntry({}, mixed[0]), mixed[0]), true);
+check("hideEntry: hiding an already-hidden entry is a no-op, not a second key",
+  Object.keys(M.hideEntry(M.hideEntry({}, mixed[0]), mixed[0])), [M.entryKey(mixed[0])]);
+check("hideEntry: an empty-key entry (nothing to identify it by) is left unchanged",
+  M.hideEntry({ a: 1 }, null), { a: 1 });
+
+const hiddenStats = M.hideEntry({}, mixed[2]);
+check("parseHistory: a hidden entry is filtered out, the rest still land",
+  M.parseHistory(JSON.stringify([
+    { type: "text", text: "plain one" },
+    { type: "text", text: "https://a.example.com" },
+    { type: "image", path: "/x/clipboard-images/a.png", mime: "image/png" },
+    { type: "text", text: "#ff0000" },
+    { type: "text", text: "plain two" }
+  ]), {}, hiddenStats).map((e) => e.type === "image" ? e.path : e.text),
+  ["plain one", "https://a.example.com", "#ff0000", "plain two"]);
+check("parseHistory: no hiddenStats arg at all behaves exactly as before (nothing filtered)",
+  M.parseHistory(JSON.stringify([{ type: "text", text: "plain one" }])).length, 1);
+
 const pinStats = M.togglePinned(M.togglePinned({}, mixed[0], 1000), mixed[3], 2000);
 check("pinnedEntries: resolves live entries by identity, newest-pinned-first",
   M.pinnedEntries(pinStats, mixed).map((e) => e.sourceIndex), [3, 0]);

@@ -32,11 +32,19 @@ Item {
   // tab and pin an item. so it doesnt get cleared out, pin clipboard
   // items shows uptop in PINNED group."
   readonly property string pinnedStatePath: Quickshell.env("HOME") + "/.local/state/ruixen/clipboard-pinned.json"
+  // Issue #116: delete no longer rewrites the shared native history file
+  // (Omarchy's own clipboard service neither watches it for external
+  // edits nor exposes a deletion IPC target -- see ClipboardHistory.js's
+  // own isHidden()/hideEntry() header comment) -- a hidden entry is
+  // filtered out of this view only, same own-file/own-state shape as
+  // pinnedStatePath above.
+  readonly property string hiddenStatePath: Quickshell.env("HOME") + "/.local/state/ruixen/clipboard-hidden.json"
   property string lastHistoryRaw: "[]"
   property var entries: []
   property var imageDimensionsByPath: ({})
   property var qrByPath: ({})
   property var pinStats: ({})
+  property var hiddenStats: ({})
   readonly property var pinnedEntries: ClipboardHistory.pinnedEntries(root.pinStats, root.entries, root.qrByPath)
   readonly property bool selectedIsPinned: root.selectedEntry !== null && ClipboardHistory.isPinned(root.pinStats, root.selectedEntry)
   // Chip-row view state (see chipRow below): Type filter + sort.
@@ -54,6 +62,19 @@ Item {
     } catch (e) {
       root.pinStats = ({})
     }
+  }
+
+  function loadHiddenStats(raw) {
+    try {
+      var parsed = JSON.parse(String(raw || "").trim() || "{}")
+      root.hiddenStats = (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : ({})
+    } catch (e) {
+      root.hiddenStats = ({})
+    }
+    // hiddenStats can load after history already has -- re-filter
+    // whatever is already parsed rather than waiting on the next
+    // history reload to pick up a hide from a previous session.
+    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath, root.hiddenStats)
   }
 
   // Keeps the same entry highlighted across a pin/unpin even though it
@@ -155,7 +176,7 @@ Item {
     // highlighted entry by identity instead of keeping the old index.
     var keepKey = root.active ? ClipboardHistory.entryKey(root.selectedEntry) : ""
     root.lastHistoryRaw = String(raw || "[]")
-    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath)
+    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath, root.hiddenStats)
     if (keepKey !== "") {
       for (var i = 0; i < root.rows.length; i++) {
         if (ClipboardHistory.entryKey(root.rows[i].clipboardEntry) === keepKey) {
@@ -177,7 +198,7 @@ Item {
     } catch (e) {
       root.qrByPath = {}
     }
-    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath)
+    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath, root.hiddenStats)
     root.requestQrPayloads()
   }
 
@@ -372,53 +393,17 @@ Item {
     // nothing left in the live history to delete -- unpinning it above
     // is the whole delete.
     if (e.sourceIndex < 0) return
-    // Identity-matched, never a bare index: the history file can have
-    // shifted since this row was drawn. Atomic temp+rename rewrite; an
-    // ambiguous or vanished entry aborts rather than guessing.
-    deleteProc.exec(["python3", "-c",
-      "import json, os, sys, tempfile\n" +
-      "history, kind, captured, ident, hint = sys.argv[1:6]\n" +
-      "try:\n" +
-      "    with open(history) as f:\n" +
-      "        data = json.load(f)\n" +
-      "except Exception:\n" +
-      "    print('error'); raise SystemExit\n" +
-      "if not isinstance(data, list):\n" +
-      "    print('error'); raise SystemExit\n" +
-      "def utf16len(s):\n" +
-      "    return len(s.encode('utf-16-le', 'surrogatepass')) // 2\n" +
-      "def same(e):\n" +
-      "    if not isinstance(e, dict) or e.get('type') != kind:\n" +
-      "        return False\n" +
-      "    if (e.get('capturedAt') or '') != captured:\n" +
-      "        return False\n" +
-      "    if kind == 'image':\n" +
-      "        return e.get('path') == ident\n" +
-      "    return isinstance(e.get('text'), str) and str(utf16len(e['text'])) == ident\n" +
-      "hits = [i for i, e in enumerate(data) if same(e)]\n" +
-      "try:\n" +
-      "    hint = int(hint)\n" +
-      "except ValueError:\n" +
-      "    hint = -1\n" +
-      "idx = hint if hint in hits else (hits[0] if len(hits) == 1 else -1)\n" +
-      "if idx < 0:\n" +
-      "    print('ambiguous' if hits else 'gone'); raise SystemExit\n" +
-      "removed = data.pop(idx)\n" +
-      "fd, tmp = tempfile.mkstemp(dir=os.path.dirname(history), prefix='.clipboard-history.')\n" +
-      "with os.fdopen(fd, 'w') as f:\n" +
-      "    json.dump(data, f)\n" +
-      "os.replace(tmp, history)\n" +
-      "if kind == 'image':\n" +
-      "    path = removed.get('path') or ''\n" +
-      "    still = any(isinstance(e, dict) and e.get('path') == path for e in data)\n" +
-      "    if path and not still and os.path.basename(os.path.dirname(path)) == 'clipboard-images':\n" +
-      "        try:\n" +
-      "            os.remove(path)\n" +
-      "        except OSError:\n" +
-      "            pass\n" +
-      "print('ok')\n",
-      root.historyPath, e.type === "image" ? "image" : "text", e.capturedAt || "",
-      e.type === "image" ? e.path : String(e.text.length), String(e.sourceIndex)])
+    // Issue #116: no longer rewrites the shared clipboard-history.json
+    // (Omarchy's own clipboard service neither watches it for external
+    // edits nor exposes a deletion IPC target -- see
+    // ClipboardHistory.js's own isHidden()/hideEntry() header comment).
+    // Hides the entry from this view instead; the underlying image
+    // file (if any) is deliberately left alone too, since the native
+    // service's own history still genuinely has this entry and may
+    // still reference it.
+    root.hiddenStats = ClipboardHistory.hideEntry(root.hiddenStats, e)
+    hiddenFile.setText(JSON.stringify(root.hiddenStats))
+    root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath, root.hiddenStats)
   }
 
   // Masked-secret reveal is per-entry and resets with the selection.
@@ -578,6 +563,19 @@ Item {
     onLoadFailed: root.loadPinStats("")
   }
 
+  // Same directory as pinnedFile above (ensurePinnedDirProc's mkdir -p
+  // already covers it).
+  FileView {
+    id: hiddenFile
+    path: root.hiddenStatePath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.loadHiddenStats(text())
+    onLoadFailed: root.loadHiddenStats("")
+  }
+
   Process { id: pasteTextProc }
   Process { id: pasteFileProc }
   Process { id: openProc }
@@ -599,13 +597,6 @@ Item {
           ? "File, " + LauncherHelpers.formatSize(parseInt(parts[1], 10) || 0)
           : (kind || "Exists")
       }
-    }
-  }
-  Process {
-    id: deleteProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.reloadHistory()
     }
   }
 
@@ -639,7 +630,7 @@ Item {
           if (parsed && typeof parsed === "object") {
             root.qrByPath = ClipboardHistory.mergeQr(root.qrByPath, parsed, root.qrCacheLimit)
             qrCacheFile.setText(JSON.stringify(root.qrByPath, null, 2) + "\n")
-            root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath)
+            root.entries = ClipboardHistory.parseHistory(root.lastHistoryRaw, root.qrByPath, root.hiddenStats)
           }
         } catch (e) {}
       }

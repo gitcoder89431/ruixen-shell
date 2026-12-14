@@ -119,8 +119,19 @@ check "SearchHeader only consumes Alt shortcuts when an extension opts in" \
   "$(grep -c 'interceptShortcuts && (event.modifiers & Qt.AltModifier)' "$launcher_header")" "1"
 check "Launcher forwards shortcuts to the active extension's handleShortcut" \
   "$(grep -c 'handleShortcut' "$launcher_qml")" "4"
-check "Delete is two-step, identity-matched and atomic" \
-  "$(grep -c 'deleteArmedKey' "$content_qml")$(grep -c 'os.replace(tmp, history)' "$content_qml")$(grep -c "'ambiguous' if hits" "$content_qml")" "611"
+check "Delete is two-step" \
+  "$(grep -c 'deleteArmedKey' "$content_qml")" "6"
+# Issue #116: delete no longer rewrites the shared native
+# clipboard-history.json (Omarchy's own clipboard service neither
+# watches it for external edits nor exposes a deletion IPC target) --
+# it hides the entry from this view instead, via the same entryKey()
+# identity pinning already uses.
+check "Delete no longer rewrites the shared clipboard-history.json (the old python atomic-replace is gone)" \
+  "$(grep -c 'os.replace(tmp, history)' "$content_qml" || true)" "0"
+check "Delete hides the entry via ClipboardHistory's own hideEntry(), identity-matched" \
+  "$(grep -c 'ClipboardHistory\.hideEntry' "$content_qml")" "1"
+check "Hidden entries live in their own Ruixen-owned state file, same convention as pinning" \
+  "$(grep -c 'clipboard-hidden.json' "$content_qml")" "1"
 
 check "Empty state distinguishes no-matches from empty history" \
   "$(grep -c 'No matching clipboard entries' "$details_qml")" "1"
@@ -149,7 +160,11 @@ check "Pinned entries live in a Ruixen-owned state file, independent of Omarchy'
 check "Pin/unpin is wired through the action menu, Alt+I, and the details panel" \
   "$(( $(grep -c 'id: "pin"' "$content_qml") + $(grep -c 'Qt.Key_I' "$content_qml") + $(grep -c 'onPinRequested' "$content_qml") + $(grep -c 'signal pinRequested' "$details_qml") ))" "4"
 check "Pin layer reuses the same mkdir-p + atomicWrites FileView convention as Cliamp's own favorites" \
-  "$(( $(grep -c 'id: pinnedFile' "$content_qml") + $(grep -c 'atomicWrites: true' "$content_qml") + $(grep -c 'id: ensurePinnedDirProc' "$content_qml") ))" "3"
+  "$(( $(grep -c 'id: pinnedFile' "$content_qml") + $(grep -c 'id: ensurePinnedDirProc' "$content_qml") ))" "2"
+check "Hidden-entry layer (issue #116) reuses the exact same atomicWrites FileView convention" \
+  "$(( $(grep -c 'id: hiddenFile' "$content_qml") + $(grep -A6 'id: hiddenFile' "$content_qml" | grep -c 'atomicWrites: true') ))" "2"
+check "atomicWrites is set on exactly the two Ruixen-owned state files (pinned + hidden), not the shared native history" \
+  "$(grep -c 'atomicWrites: true' "$content_qml")" "2"
 check "rows() is handed the resolved pinned list so the Pinned section renders, and image/QR probing covers it too" \
   "$(grep -c 'root.pinnedEntries)' "$content_qml")" "3"
 check "A purged pin still pastes/copies/deletes by identity, not a stale history index" \

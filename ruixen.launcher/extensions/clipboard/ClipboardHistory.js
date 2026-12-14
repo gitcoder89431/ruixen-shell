@@ -331,6 +331,34 @@ function pinnedEntries(pinStats, liveEntries, qrByPath) {
   return out
 }
 
+// Issue #116: Omarchy 4.6.1's own native clipboard service (confirmed
+// directly against /usr/share/omarchy/shell/plugins/clipboard/
+// Clipboard.qml) deliberately does not watch clipboard-history.json for
+// external changes -- "omitting watchChanges avoids re-reading and
+// re-parsing history on our own writes" -- and treats itself as the
+// sole writer, with no IPC target exposed for a deletion request
+// either. Rewriting that shared file directly (the old delete
+// mechanism) could silently lose the edit the moment the native
+// service's own in-memory list next gets written back out (any new
+// copy). Deleting here now means hiding instead -- the same shape as
+// pinStats (own state, own file, entryKey() identity), just a plain
+// set rather than a keyed-with-content map, since there is nothing
+// about a hidden entry worth keeping once it is hidden. The entry
+// still exists in Omarchy's own real clipboard history underneath;
+// this only ever filters what THIS view shows.
+function isHidden(hiddenStats, entry) {
+  var k = entryKey(entry)
+  return !!(k && hiddenStats && hiddenStats[k])
+}
+
+function hideEntry(hiddenStats, entry, now) {
+  var k = entryKey(entry)
+  if (k === "") return hiddenStats
+  var next = Object.assign({}, hiddenStats)
+  next[k] = now || Date.now()
+  return next
+}
+
 function previewText(text, limit) {
   var s = String(text || "")
   var max = limit || PREVIEW_LIMIT
@@ -387,14 +415,14 @@ function normalizeEntry(entry, index, qrByPath) {
   return null
 }
 
-function parseHistory(raw, qrByPath) {
+function parseHistory(raw, qrByPath, hiddenStats) {
   var parsed = []
   try {
     var data = JSON.parse(String(raw || "[]"))
     if (!Array.isArray(data)) return []
     for (var i = 0; i < data.length; i++) {
       var entry = normalizeEntry(data[i], i, qrByPath || {})
-      if (entry) parsed.push(entry)
+      if (entry && !isHidden(hiddenStats, entry)) parsed.push(entry)
     }
   } catch (e) {
     return []

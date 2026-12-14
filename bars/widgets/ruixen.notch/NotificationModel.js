@@ -17,47 +17,57 @@
 
 // ---------------------------------------------------------------- identity
 
-// The first-party service's own history filename shape
-// (<timestamp>-<originalId>.json, confirmed by reading
-// /usr/share/omarchy/shell/plugins/notifications/Service.qml directly)
-// reused verbatim as this store's own key, so a row read off the live
-// popup model and the same notification later read out of the history
-// directory collapse onto one entry instead of appearing twice.
-function rowKey(row) {
-  var r = row || {}
-  var originalId = r.originalId !== undefined && r.originalId !== null ? r.originalId : r.id
-  return String(r.timestamp || 0) + "-" + String(originalId || 0) + ".json"
-}
-
 // Everything the card stores about one notification. A plain snapshot,
 // not a reference to the live object behind a toast -- that object dies
 // with its sender, and reading a role off a destroyed one is a crash,
 // not an error (confirmed by the real service's own snapshot-not-
 // reference pattern for popupModel/history).
+//
+// Issue #116: Omarchy 4.5+'s real on-disk shape (confirmed directly
+// against /usr/share/omarchy/shell/plugins/notifications/Store.js) is
+// two JSON-array files, live.json and history.json, and each row
+// already carries its own stable `key` (the real identity now --
+// previously this store synthesized one from timestamp+originalId
+// against a one-file-per-notification layout that no longer exists).
+// `r.ts` is the row's real field name too (epoch SECONDS, Store.js's
+// own `Date.now() / 1000`) -- converted to milliseconds here since
+// every other timestamp this store keeps (and relativeTime() below)
+// is milliseconds throughout. `r.timestamp` is read as a fallback,
+// already in milliseconds, for a row loaded back from THIS store's own
+// previously-persisted notifications-store.json (entryFromRow is also
+// the loadStore() path for that file, not just live ingestion) --
+// never both on the same row, so there is nothing to prefer-one-over-
+// the-other about.
+//
+// Store.js's own STORED/persistable() field list never includes
+// `image` -- a deliberate privacy choice upstream, not a gap on this
+// side: a notification's preview image genuinely never reaches either
+// file now, live or history, so this role reads as "" for every row
+// sourced this way. Kept (rather than dropped) only so a row loaded
+// back from this store's own already-persisted file, from before this
+// fix, still round-trips whatever it already had.
 function entryFromRow(row) {
   var r = row || {}
+  if (!r.key) return null
   if (!r.summary && !r.body && !r.app) return null
+  var timestamp = 0
+  if (r.ts !== undefined && r.ts !== null) {
+    var ms = Number(r.ts) * 1000
+    timestamp = isFinite(ms) ? ms : 0
+  } else {
+    timestamp = Number(r.timestamp) || 0
+  }
   return {
-    key: rowKey(r),
+    key: String(r.key),
     app: String(r.app || ""),
     appIcon: String(r.appIcon || ""),
     summary: String(r.summary || ""),
     body: String(r.body || ""),
     glyph: String(r.glyph || ""),
-    // A real preview image (the image-path hint, e.g. a screenshot's
-    // own file), when the sender attached one -- confirmed by reading
-    // omarchy-capture-screenshot/omarchy-notification-send directly:
-    // --image sets exactly this role, and a screenshot's own file
-    // lives permanently under ~/Pictures, not a temp path. First pass
-    // (placeholder/test): stored and rendered as-is, no local copy of
-    // our own yet -- a Chromium-sourced image:// or a sender's /tmp
-    // file that gets deleted on close is a real gap the row would then
-    // just quietly stop showing, follow-up if that turns out to matter
-    // in practice.
     image: String(r.image || ""),
     execArgv: String(r.execArgv || ""),
     urgency: typeof r.urgency === "number" ? r.urgency : 1,
-    timestamp: Number(r.timestamp) || 0,
+    timestamp: timestamp,
     unread: true
   }
 }
@@ -75,24 +85,26 @@ function entryChanged(a, b) {
 
 // ---------------------------------------------------------------- ingest
 
-// The first-party history directory, concatenated one JSON object per
-// line (same shape NotificationService.qml's own sweep reads with
-// `awk 1 *.json`). A torn write from a crash mid-save is skipped
-// rather than taking the rest of the sweep down with it.
-function parseHistory(raw) {
-  var lines = String(raw || "").split("\n")
+// live.json and history.json are each one JSON array of row objects
+// (Store.js's own serialise()/parseStored, confirmed directly) --
+// not one-file-per-notification the way the pre-4.5 history directory
+// was. A torn file (a crash mid-write) or anything that isn't a JSON
+// array at all reads as "nothing new this round" rather than taking
+// the whole ingest down with it.
+function parseEntries(raw) {
+  var text = String(raw || "").trim()
+  if (!text) return []
+  var list
+  try {
+    list = JSON.parse(text)
+  } catch (e) {
+    return []
+  }
+  if (!Array.isArray(list)) return []
   var out = []
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].trim()
-    if (!line) continue
-    try {
-      var value = JSON.parse(line)
-      if (!value || typeof value !== "object") continue
-      var entry = entryFromRow(value)
-      if (entry) out.push(entry)
-    } catch (e) {
-      // Not a whole object -- skip this line, keep the sweep going.
-    }
+  for (var i = 0; i < list.length; i++) {
+    var entry = entryFromRow(list[i])
+    if (entry) out.push(entry)
   }
   return out
 }

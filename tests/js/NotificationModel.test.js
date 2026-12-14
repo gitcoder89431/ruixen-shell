@@ -6,21 +6,18 @@ const M = loadModule(path.join(__dirname, "..", "..", "bars", "widgets", "ruixen
 
 // ---- identity / entryFromRow ----------------------------------------
 
-check("rowKey: matches the real service's own history filename shape",
-  M.rowKey({ timestamp: 1700000000000, originalId: 7 }), "1700000000000-7.json");
-check("rowKey: falls back to .id when originalId is absent (a stored/history row)",
-  M.rowKey({ timestamp: 5, id: 3 }), "5-3.json");
-check("rowKey: missing fields still produce a stable key, not a crash",
-  M.rowKey({}), "0-0.json");
-
 check("entryFromRow: null row yields null (nothing to store)", M.entryFromRow(null), null);
+check("entryFromRow: a row with no key is not a real notification (issue #116: key is the real identity now)",
+  M.entryFromRow({ ts: 1, summary: "x" }), null);
 check("entryFromRow: a row with no summary/body/app is not a real notification",
-  M.entryFromRow({ timestamp: 1 }), null);
-check("entryFromRow: a real row is captured as an unread snapshot",
-  M.entryFromRow({ timestamp: 10, originalId: 1, app: "Slack", summary: "New message", body: "hi", execArgv: "" }),
-  { key: "10-1.json", app: "Slack", appIcon: "", summary: "New message", body: "hi", glyph: "", image: "", execArgv: "", urgency: 1, timestamp: 10, unread: true });
+  M.entryFromRow({ key: "abc123", ts: 1 }), null);
+check("entryFromRow: a real native row (live.json/history.json shape) is captured as an unread snapshot, ts converted seconds->ms",
+  M.entryFromRow({ key: "nmxnbowjl4", ts: 10, app: "Slack", summary: "New message", body: "hi", execArgv: "" }),
+  { key: "nmxnbowjl4", app: "Slack", appIcon: "", summary: "New message", body: "hi", glyph: "", image: "", execArgv: "", urgency: 1, timestamp: 10000, unread: true });
+check("entryFromRow: a row from this store's own previously-persisted file (timestamp, already ms, no ts) still reads correctly",
+  M.entryFromRow({ key: "10-1.json", timestamp: 10000, app: "Slack", summary: "New message" }).timestamp, 10000);
 check("entryFromRow: a real preview image (e.g. a screenshot's own file) is captured",
-  M.entryFromRow({ timestamp: 10, originalId: 1, app: "omarchy-action", summary: "Screenshot saved", image: "/home/dev/Pictures/screenshot-1.png" }).image,
+  M.entryFromRow({ key: "nmxnbowjl4", ts: 10, app: "omarchy-action", summary: "Screenshot saved", image: "/home/dev/Pictures/screenshot-1.png" }).image,
   "/home/dev/Pictures/screenshot-1.png");
 
 check("entryChanged: identical content is unchanged",
@@ -32,16 +29,21 @@ check("entryChanged: either side missing counts as changed", M.entryChanged(null
 
 // ---- ingest -----------------------------------------------------------
 
-const historyRaw = [
-  JSON.stringify({ timestamp: 2, originalId: 2, app: "A", summary: "two" }),
-  "not json at all",
-  JSON.stringify({ timestamp: 1, originalId: 1, app: "B", summary: "one" }),
-  ""
-].join("\n");
-const historyEntries = M.parseHistory(historyRaw);
-check("parseHistory: a malformed line is skipped, the rest of the sweep still lands",
-  historyEntries.map(function(e) { return e.summary; }), ["two", "one"]);
-check("parseHistory: empty input yields an empty list, not a crash", M.parseHistory(""), []);
+// live.json/history.json (issue #116): each a single JSON array of row
+// objects now, not one-file-per-notification.
+const entriesRaw = JSON.stringify([
+  { key: "a", ts: 2, app: "A", summary: "two" },
+  { key: "b", ts: 1, app: "B", summary: "one" }
+]);
+const parsedEntries = M.parseEntries(entriesRaw);
+check("parseEntries: a real JSON array of rows all land",
+  parsedEntries.map(function(e) { return e.summary; }), ["two", "one"]);
+check("parseEntries: empty input yields an empty list, not a crash", M.parseEntries(""), []);
+check("parseEntries: malformed JSON yields an empty list, not a throw", M.parseEntries("not json at all"), []);
+check("parseEntries: a torn/non-array JSON value yields an empty list", M.parseEntries('{"not":"an array"}'), []);
+check("parseEntries: a row missing a key is skipped, the rest still land",
+  M.parseEntries(JSON.stringify([{ ts: 1, app: "A", summary: "no key" }, { key: "c", ts: 1, app: "B", summary: "has key" }]))
+    .map(function(e) { return e.summary; }), ["has key"]);
 
 check("normalize: newest first",
   M.normalize([{ key: "a", timestamp: 1 }, { key: "b", timestamp: 5 }], 10).map(function(e) { return e.key; }),

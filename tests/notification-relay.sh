@@ -18,20 +18,26 @@
 #
 # DND now reads that state file directly (FileView, watchChanges: true,
 # same pattern as the stay-awake flag file in issue #43) and toggles via
-# the real IPC target. The notch's own notification-history card
-# (NotificationService.qml) now sweeps both of those real directories on
-# a timer instead of listening to the in-process popupModel, reusing the
-# exact same NotificationModel.parseHistory() parser already proven
-# against the history directory alone.
+# the real IPC target.
+#
+# Issue #116: Omarchy 4.5+ changed the on-disk shape those per-popup
+# files lived in (confirmed against the real 4.6.1 install's own
+# /usr/share/omarchy/shell/plugins/notifications/Store.js) -- there is
+# no longer a per-notification file or a history/ subdirectory at all.
+# live.json (on-screen rows) and history.json (closed rows) are each one
+# JSON array under the same state dir, each watched directly via its own
+# FileView rather than swept on a timer, reusing a single
+# NotificationModel.parseEntries() parser for both.
 #
 # Static QML checks only, plus the JS model's own existing test coverage
 # (js-model-tests.sh already exercises NotificationModel.js). Live
-# end-to-end verification (DND toggle via the real IPC target reflected
-# in ~2s through the watched file; a real notify-send notification
-# ingested by the new sweep within one 3s tick) was done manually against
-# the actual 4.0.2 install this session -- not repeated here since it
-# needs a live notification to arrive, not something a CI fixture can
-# synthesize cheaply.
+# end-to-end verification of the original issue #42/#38 fix (DND toggle
+# via the real IPC target reflected in ~2s through the watched file; a
+# real notify-send notification ingested within one sweep) was done
+# manually against the actual 4.0.2 install that session -- not repeated
+# here since it needs a live notification to arrive, not something a CI
+# fixture can synthesize cheaply. The #116 re-verification needs the
+# same kind of live check against the real 4.6.1 install.
 set -Eeuo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,21 +99,24 @@ check "DashboardContent.qml threads sendDndAction down instead of a raw service 
 check "Overlay.qml passes sendDndAction to DashboardContent" \
   "$(grep -c 'sendDndAction: panel\.notchRoot\.sendDndAction' "$notch_window_qml")" "1"
 
-# --- history/entries: real on-disk directories, swept on a timer --------
+# --- history/entries: real on-disk files, watched directly (issue #116) -
 
-check "NotificationService.qml reads the real live-popup directory" \
+check "NotificationService.qml reads the real notifications state dir" \
   "$(grep -c 'omarchyStateDir: home + "/\.local/state/omarchy/notifications/"' "$service_qml")" "1"
-check "NotificationService.qml reads the real history directory, derived from the live-popup one" \
-  "$(grep -c 'historyDir: omarchyStateDir + "history/"' "$service_qml")" "1"
-# shellcheck disable=SC2016 # deliberately literal: this is the exact,
-# unexpanded $1/$2 bash-positional-parameter text grepped for inside the
-# QML source below, not something meant to expand in this test script.
-check "the sweep reads both directories in one pass" \
-  "$(grep -cF 'awk 1 \"$1\"/*.json \"$2\"/*.json' "$service_qml")" "1"
-check "the sweep runs on a recurring timer, not gated on a broken doNotDisturb read" \
-  "$(grep -c 'onTriggered: service\.sweepNotifications()' "$service_qml")" "1"
-check "the recurring sweep is gated on storeLoaded (not spawning processes before the store is ready)" \
-  "$(grep -B6 'onTriggered: service\.sweepNotifications()' "$service_qml" | grep -c 'running: service\.storeLoaded')" "1"
+check "NotificationService.qml reads the real live.json file, not the old per-popup directory" \
+  "$(grep -c 'liveFile: omarchyStateDir + "live\.json"' "$service_qml")" "1"
+check "NotificationService.qml reads the real history.json file, not the old history/ subdirectory" \
+  "$(grep -c 'historyFile: omarchyStateDir + "history\.json"' "$service_qml")" "1"
+check "no leftover historyDir (the old history/ subdirectory no longer exists on 4.5+)" \
+  "$(grep -c 'historyDir' "$service_qml" || true)" "0"
+check "no leftover directory-sweep Process (replaced by two watched FileViews)" \
+  "$(grep -c 'sweepProc\|sweepNotifications' "$service_qml" || true)" "0"
+check "live.json is watched directly for live changes" \
+  "$(grep -A5 'id: liveFileView' "$service_qml" | grep -c 'watchChanges: true')" "1"
+check "history.json is watched directly for live changes" \
+  "$(grep -A5 'id: historyFileView' "$service_qml" | grep -c 'watchChanges: true')" "1"
+check "both files are parsed as whole JSON arrays via the shared parseEntries, not per-line" \
+  "$(grep -c 'NotificationModel\.parseEntries' "$service_qml")" "2"
 check "no leftover doNotDisturb property on NotificationService.qml (DND now lives on Overlay.qml alone)" \
   "$(grep -c 'property.*doNotDisturb\|readonly property bool doNotDisturb' "$service_qml" || true)" "0"
 

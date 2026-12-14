@@ -16,20 +16,20 @@ import "NotificationModel.js" as NotificationModel
 // plugin declaring manifest kind "bar" -- ruixen.notch (kind:
 // ["overlay","service"]) was never going to have bar capabilities to
 // use it even for "omarchy.notifications", which IS nominally in that
-// allowlist. Verified directly against
-// /usr/share/omarchy/shell/plugins/notifications/Service.qml: every
-// notification the real service shows or silences is also mirrored to
-// its own on-disk state as a plain, single-line JSON file -- one file
-// per live on-screen popup directly under omarchyStateDir, moved into
-// historyDir the moment it leaves the screen (dismissed/expired/
-// archived), written by the exact same serializePopup() call in both
-// places. Reading both directories (rather than the in-process
-// popupModel) is now the ingestion path -- swept on a timer instead of
-// being told about arrivals immediately, but the same
-// timestamp-originalId identity this store already keyed its entries
-// by (see NotificationModel.js's rowKey) means a notification read
-// live and the same one later read out of history collapse onto one
-// entry rather than appearing twice.
+// allowlist. Reading the real service's own on-disk state (rather than
+// the in-process popupModel) is the ingestion path instead.
+//
+// Issue #116: that on-disk shape changed in Omarchy 4.5+. Re-verified
+// directly against /usr/share/omarchy/shell/plugins/notifications/
+// Store.js on the real 4.6.1 install: there is no longer a per-
+// notification file at all. live.json (rows currently on screen) and
+// history.json (closed rows) are each one JSON array under
+// omarchyStateDir, watched directly rather than sweeping two
+// directories on a timer -- each row already carries its own stable
+// `key` now (Store.js's own identity), so a row read while live and
+// the same one later read out of history still collapse onto one
+// entry, same as before, just without this store having to synthesize
+// that key itself anymore (see NotificationModel.js's entryFromRow).
 //
 // Deliberate scope difference from the BitYoungjae project this was
 // studied from: no toast-outliving click-through. Its
@@ -61,14 +61,17 @@ Item {
   // subdirectory.
   readonly property string storePath: home + "/.local/state/ruixen/notifications-store.json"
 
-  // The real Omarchy notifications service's own on-disk state: one
-  // file per notification currently showing on screen lives directly
-  // here, moved into historyDir the moment it leaves the screen.
+  // The real Omarchy notifications service's own on-disk state (see
+  // this file's own header comment for the Omarchy 4.5+ shape this
+  // reads now).
   readonly property string omarchyStateDir: home + "/.local/state/omarchy/notifications/"
-  readonly property string historyDir: omarchyStateDir + "history/"
+  readonly property string liveFile: omarchyStateDir + "live.json"
+  readonly property string historyFile: omarchyStateDir + "history.json"
 
-  // The first-party history directory itself is capped at 10; this is
-  // the reason the card can show more than that.
+  // The first-party history.json itself is capped at 100 rows
+  // (Store.js's own HISTORY_LIMIT) and retained only 24 hours
+  // (RETENTION_HOURS); this is the reason the card can show more, and
+  // for longer, than that.
   readonly property int retention: 200
 
   // Newest-first plain snapshots -- never the live Notification objects
@@ -84,7 +87,7 @@ Item {
   // Notifications cleared out of the card. The first-party history is
   // left as it is -- not this plugin's state to wipe -- so a watermark
   // is what tells "already cleared" from "not seen yet" apart; without
-  // it, the recurring sweep would read a cleared notification straight
+  // it, ingest would read a cleared notification straight
   // back in.
   property double clearedBefore: 0
 
@@ -92,9 +95,8 @@ Item {
   // (forgetOne below) -- clearedBefore's single watermark only covers
   // "everything older than X" (clearAll), not "this one specific
   // entry while its neighbors stay", so a dismissed key needs its own
-  // record. Without this, the recurring sweep re-reads the exact same
-  // on-disk file every few seconds and would otherwise silently bring
-  // a dismissed row right back.
+  // record. Without this, the next change to either on-disk file would
+  // re-ingest it and silently bring a dismissed row right back.
   property var forgottenKeys: []
 
   function entryFor(key) {
@@ -143,61 +145,55 @@ Item {
     scheduleSave()
   }
 
-  // No more in-process popup model to be told about arrivals through --
-  // sweep both of the real service's own on-disk directories instead.
-  // Both are plain, single-line JSON files in the exact shape
-  // NotificationModel.entryFromRow already expects (the real service
-  // writes both through the same serializePopup() call), so one parser
-  // already proven against the history directory covers this too.
+  // No more in-process popup model to be told about arrivals through,
+  // and (issue #116) no more directory to sweep on a timer either --
+  // live.json/history.json are watched directly, each independently.
   //
   // Counting whatever was already on the machine before this service
   // ever ran as unread would hand a brand-new install a badge no one
-  // earned, so the very first sweep is absorbed as already read
-  // instead.
-  property bool primed: false
+  // earned, so each file's own very first load is absorbed as already
+  // read instead -- tracked per file (not one shared flag) since
+  // either one can load first, and both need their own "first load"
+  // grace regardless of which arrives first.
+  property bool livePrimed: false
+  property bool historyPrimed: false
 
-  Process {
-    id: sweepProc
-    running: false
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var batch = NotificationModel.parseHistory(text)
-        if (!service.primed) {
-          for (var i = 0; i < batch.length; i++) batch[i].unread = false
-          service.primed = true
-        }
-        service.absorb(batch)
-      }
+  function ingestLive(raw) {
+    var batch = NotificationModel.parseEntries(raw)
+    if (!service.livePrimed) {
+      for (var i = 0; i < batch.length; i++) batch[i].unread = false
+      service.livePrimed = true
     }
+    service.absorb(batch)
   }
 
-  function sweepNotifications() {
-    if (sweepProc.running) return
-    // awk 1 rather than cat: a torn file missing its trailing newline
-    // must not glue itself onto the next one and take a valid entry
-    // down with it. Both dirs in one pass -- a notification only ever
-    // lives in exactly one of them at a time (the real service mv's it
-    // across on archive), so there is nothing to dedup between the two
-    // halves of this read, only against what absorb() already knows.
-    sweepProc.command = ["bash", "-c",
-      "awk 1 \"$1\"/*.json \"$2\"/*.json 2>/dev/null || true", "--",
-      service.omarchyStateDir, service.historyDir]
-    sweepProc.running = true
+  function ingestHistory(raw) {
+    var batch = NotificationModel.parseEntries(raw)
+    if (!service.historyPrimed) {
+      for (var i = 0; i < batch.length; i++) batch[i].unread = false
+      service.historyPrimed = true
+    }
+    service.absorb(batch)
   }
 
-  // Was gated on the first-party service's own do-not-disturb flag
-  // (only worth polling while a silenced notification could otherwise
-  // be missed) -- now the only ingestion path there is, so it just
-  // always runs. Three seconds keeps the card feeling live without
-  // spawning a process per notification the way immediate in-process
-  // notice used to.
-  Timer {
-    running: service.storeLoaded
-    interval: 3000
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: service.sweepNotifications()
+  FileView {
+    id: liveFileView
+    path: service.liveFile
+    watchChanges: true
+    printErrors: false
+    onLoaded: service.ingestLive(text())
+    onLoadFailed: service.ingestLive("")
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: historyFileView
+    path: service.historyFile
+    watchChanges: true
+    printErrors: false
+    onLoaded: service.ingestHistory(text())
+    onLoadFailed: service.ingestHistory("")
+    onFileChanged: reload()
   }
 
   // ------------------------------------------------------------- read state
@@ -220,8 +216,12 @@ Item {
 
   // Empties the card. The first-party history is left as it is -- its
   // own showHistory replay is not this plugin's to erase -- so the
-  // watermark below is what keeps the next sweep from reading it all
-  // straight back in.
+  // watermark below is what keeps the next ingest from reading it all
+  // straight back in. The explicit reload isn't strictly required
+  // (nothing on disk actually changed, and absorb() already filters
+  // anything at-or-under the new watermark) -- kept so a clear takes
+  // effect immediately against whatever is on disk right now, same as
+  // this always has, rather than waiting on the next real file change.
   function clearAll() {
     var newest = 0
     for (var i = 0; i < entries.length; i++)
@@ -229,7 +229,8 @@ Item {
     clearedBefore = Math.max(clearedBefore, newest)
     entries = []
     scheduleSave()
-    sweepNotifications()
+    liveFileView.reload()
+    historyFileView.reload()
   }
 
   // Dismisses one specific row -- the card's own per-row "x" -- rather
@@ -310,7 +311,8 @@ Item {
     // Only a genuine first run gets the read-everything-as-read grace
     // above; a store that already exists has been tracking read state
     // all along.
-    service.primed = existed === true
+    service.livePrimed = existed === true
+    service.historyPrimed = existed === true
 
     var loaded = []
     var watermark = 0
@@ -341,9 +343,13 @@ Item {
     service.entries = NotificationModel.normalize(loaded.concat(service.entries), service.retention)
     service.storeLoaded = true
 
-    // Pick up whatever arrived while the shell was not running; the
-    // Timer above takes over the recurring sweep from here.
-    service.sweepNotifications()
+    // Pick up whatever arrived while the shell was not running --
+    // liveFileView/historyFileView are already loading on their own by
+    // this point (their path is set directly, not deferred), so this
+    // is a belt-and-braces reload rather than the only trigger; their
+    // own onFileChanged handles everything from here on.
+    liveFileView.reload()
+    historyFileView.reload()
   }
 
   function flushStore() {

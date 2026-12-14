@@ -30,11 +30,18 @@ Item {
   readonly property bool glitch: ["signal-tear","datamosh","vhs","code-bleed"].indexOf(effect)>=0
 
   function imageUrl(path) { return path ? "file://" + path.split("/").map(encodeURIComponent).join("/") : "" }
-  function transition(from, path, final, instant, force) {
-    if (!path || (!instant && !force && final === currentPath)) return
+  // `final` as a parameter name parses fine on this machine's own Qt
+  // 6.12.1 qmllint (warnings only, exit 0) but is a hard [syntax] error
+  // -- "Expected token ')'" -- on whatever newer Qt6/qmllint CI runs;
+  // confirmed by the exact CI failure text, not guessed. `final` reads
+  // as a reserved word there, so it can't be a plain identifier even as
+  // a function parameter. Renamed to resolvedPath (no behavior change,
+  // every call site is positional, never named-arg).
+  function transition(from, path, resolvedPath, instant, force) {
+    if (!path || (!instant && !force && resolvedPath === currentPath)) return
     animation.stop()
     generation++
-    currentPath=final || path
+    currentPath=resolvedPath || path
     finalPath=currentPath
     finishing=false
     errorText=""

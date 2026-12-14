@@ -2,9 +2,13 @@
 # Issue #34: the CI-level host-contract regression gate. COMPATIBILITY.md
 # already records which Omarchy revision this repo has been reviewed
 # against (reviewed_omarchy/reviewed_omarchy_commit); this script fetches
-# that EXACT pinned commit's real source from github.com/basecamp/omarchy
-# and verifies the specific host contracts this repo depends on directly
-# still exist there, in the expected shape.
+# that EXACT pinned commit's real source from github.com/omacom/omarchy
+# (renamed from basecamp/omarchy at some point between the 4.0.4 and
+# 4.6.1 reviews -- GitHub's own repo-rename redirect means the old name
+# still resolves, but the real current name is what this script and any
+# new gh api call should use going forward) and verifies the specific
+# host contracts this repo depends on directly still exist there, in
+# the expected shape.
 #
 # This is deliberately a repo-only source check, not a live-runtime
 # compatibility claim -- per the issue's own acceptance criteria: "A
@@ -28,7 +32,7 @@ set -Eeuo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd -- "$script_dir/.." && pwd)"
 compat_md="$repo_dir/COMPATIBILITY.md"
-upstream_repo="basecamp/omarchy"
+upstream_repo="omacom/omarchy"
 
 pass=0
 fail_count=0
@@ -50,13 +54,18 @@ fi
 
 # reviewed_omarchy_commit lives in the ## Entries table's own newest
 # (first) row, one column over from reviewed_omarchy -- one ledger to
-# keep in sync by hand, not two files. The newest row's own 40-hex-char
-# commit hash is the only such token within that section (older rows
-# predate this column and say "not backfilled" instead), so pulling the
-# first match out of just the Entries section, not the whole file, is
-# both simple and correct without needing a real markdown table parser.
+# keep in sync by hand, not two files. Older rows predate this column
+# and say "not backfilled" instead, so the first 40-hex-char token in
+# the whole Entries section is always this one -- EXCEPT the newest
+# row can now also carry a real reviewed_quickshell revision hash one
+# column further along the SAME line (issue #116's own row is the
+# first to do this), so `grep -m1` (stop after one INPUT line) is not
+# enough on its own: `-o` still prints every match `-m1` found on that
+# one line before stopping, not just the first. `head -n1` on the full
+# match list is what actually keeps just the first occurrence --
+# caught live by this exact row once it existed, not assumed safe.
 entries_section="$(awk '/^## Entries/{flag=1; next} /^## /{flag=0} flag' "$compat_md")"
-pinned_sha="$(grep -m1 -oE '[0-9a-f]{40}' <<< "$entries_section")"
+pinned_sha="$(grep -oE '[0-9a-f]{40}' <<< "$entries_section" | head -n1)"
 if [[ -z "$pinned_sha" ]]; then
   printf 'FAIL - COMPATIBILITY.md has no reviewed_omarchy_commit pin to check against\n'
   exit 1
@@ -112,14 +121,20 @@ check "pinned source: WidgetButton.qml still has signal wheelMoved(int delta)" \
 # that CLI, not this QML directly, but the CLI's own surface only exists
 # because these functions do. ping() appears twice in this file (a
 # second, unrelated handler also defines one), so it's scoped to the
-# "shell" target's own block specifically rather than grepped file-wide.
-
+# "shell" target's own block specifically rather than grepped file-wide
+# -- a symmetric +/-30-line window around target: "shell" rather than
+# "right after" it: issue #116's own re-review found the real 4.6.1
+# source declares ping() a few lines BEFORE target: "shell" now (QML
+# doesn't care about property/function order within a block, and
+# apparently this file's authors don't keep it stable either), while
+# the second, unrelated ping() sits 45 lines away -- comfortably
+# outside this window either direction.
 check "pinned source: shell.qml fetched" \
   "$([[ -n "$shell_qml" ]] && echo yes || echo no)" "yes"
 check "pinned source: an IpcHandler still targets \"shell\"" \
   "$(grep -c 'target: "shell"' <<< "$shell_qml")" "1"
-check "pinned source: shell IPC still has ping() right after target: \"shell\"" \
-  "$(grep -A3 'target: "shell"' <<< "$shell_qml" | grep -c 'function ping(): string')" "1"
+check "pinned source: shell IPC still has its own ping(), within the \"shell\" target's own block" \
+  "$(grep -B30 -A30 'target: "shell"' <<< "$shell_qml" | grep -c 'function ping(): string')" "1"
 check "pinned source: shell IPC still has listPlugins()" \
   "$(grep -c 'function listPlugins(): string' <<< "$shell_qml")" "1"
 check "pinned source: shell IPC still has setPluginEnabled(id, enabled)" \

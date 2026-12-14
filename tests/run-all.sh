@@ -83,6 +83,7 @@ suites=(
   "$script_dir/app-launcher-relay.sh"
   "$script_dir/notch-bar-hidden-sync.sh"
   "$script_dir/workspaces-pill-strict.sh"
+  "$script_dir/omarchy-4.6-compat.sh"
   "$script_dir/cliamp-idle-timeout.sh"
   "$script_dir/notch-wallpaper-grid-preview.sh"
   "$script_dir/notch-wallpaper-shuffle-jump.sh"

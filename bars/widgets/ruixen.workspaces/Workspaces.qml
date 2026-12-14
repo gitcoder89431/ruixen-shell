@@ -12,14 +12,15 @@ import qs.Ui
 // and bar... i think it will look better more softer").
 //
 // Reads the exact same real data/dispatch mechanism as
-// omarchy.workspaces (confirmed by reading that file directly:
-// /usr/share/omarchy/shell/plugins/bar/widgets/Workspaces.qml) --
-// Quickshell.Hyprland's own workspaces/focusedWorkspace, hyprctl
-// dispatch to focus. Own plugin, not an edit to that file, because
-// omarchy.workspaces is Omarchy-owned (wiped on every omarchy-update,
-// never a customization target per this project's own standing rule) --
-// the underlying logic didn't need reinventing, just a different
-// rendering of the same state.
+// omarchy.workspaces (confirmed by reading that file directly, now
+// against the tagged omacom/omarchy v4.6.1 source since 4.5+ changed
+// it -- see the per-monitor block logic below) -- Quickshell.Hyprland's
+// own monitor/workspace bindings and Hyprland.dispatch() to focus. Own
+// plugin, not an edit to that file, because omarchy.workspaces is
+// Omarchy-owned (wiped on every omarchy-update, never a customization
+// target per this project's own standing rule) -- the underlying logic
+// didn't need reinventing, just a different rendering of the same
+// state.
 BarWidget {
   id: root
   moduleName: "ruixen.workspaces"
@@ -45,6 +46,63 @@ BarWidget {
     onFileChanged: reload()
   }
 
+  // Omarchy 4.5+ gives each monitor its own block of 10 workspace IDs
+  // (monitor 1 = 1-10, monitor 2 = 11-20, ...), tracked in a state file
+  // keyed by connector name -- confirmed directly against the real
+  // tagged source (omacom/omarchy v4.6.1 shell/plugins/bar/widgets/
+  // Workspaces.qml) as part of issue #116. Everything below mirrors
+  // that file's own block/slot logic, still rendering through our own
+  // dot/pill visuals (unchanged) rather than its digit/glyph ones.
+  //
+  // root.blocks starts empty on any host that hasn't written this file
+  // yet (4.0.x, or 4.5+ before Omarchy's own workspace-block script has
+  // run once) -- block resolution then falls back to deriving a block
+  // from whatever workspace is actually active, which lands on block 0
+  // for a plain 1-10 single-block setup, i.e. today's exact behavior.
+  // That fallback is what keeps this safe to test against the current
+  // 4.0.6 install on this branch, before the real update runs.
+  readonly property var monitor: {
+    var window = root.QsWindow ? root.QsWindow.window : null
+    var screen = window ? window.screen : null
+    return screen ? Hyprland.monitorFor(screen) : Hyprland.focusedMonitor
+  }
+  readonly property string monitorName: root.monitor ? root.monitor.name : ""
+
+  property var blocks: ({})
+
+  function readBlocks(text) {
+    var next = {}
+    var lines = String(text || "").split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var fields = lines[i].split("\t")
+      if (fields.length >= 3 && fields[1] !== "") next[fields[1]] = parseInt(fields[0], 10)
+    }
+    root.blocks = next
+  }
+
+  FileView {
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/monitors/workspaces"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.readBlocks(text())
+    onLoadFailed: root.readBlocks("")
+  }
+
+  function blockOf(id) { return Math.floor((id - 1) / 10) }
+  function slotOf(id) { return (id - 1) % 10 + 1 }
+
+  function activeWorkspaceId() {
+    return root.monitor && root.monitor.activeWorkspace ? root.monitor.activeWorkspace.id : -1
+  }
+
+  readonly property int block: {
+    var mapped = root.blocks[root.monitorName]
+    if (mapped !== undefined) return mapped
+    var active = root.activeWorkspaceId()
+    return active > 0 ? root.blockOf(active) : 0
+  }
+
   function workspaceById(id) {
     var values = Hyprland.workspaces.values
     for (var i = 0; i < values.length; i++) {
@@ -53,22 +111,42 @@ BarWidget {
     return null
   }
 
-  // Same padding-to-5 + append-any-higher-active-ones logic as the
-  // real widget, verbatim.
+  // Same padding-to-5 as before, but relative to this monitor's own
+  // block -- plus any of ITS OWN remaining workspaces beyond 5, plus
+  // (new) "guest" workspaces: ones that belong to another block but are
+  // currently showing on this monitor (e.g. a monitor unplugged mid-
+  // session, its workspaces folded onto this one). Previously any id
+  // above 10 was silently dropped entirely -- also fixed by this, not
+  // just a multi-monitor concern.
   function workspaceIds() {
-    var ids = [1, 2, 3, 4, 5]
+    var base = root.block * 10
+    var ids = [base + 1, base + 2, base + 3, base + 4, base + 5]
+    var guests = []
     var values = Hyprland.workspaces.values
     for (var i = 0; i < values.length; i++) {
       var id = values[i].id
-      if (id > 0 && id <= 10 && ids.indexOf(id) === -1) ids.push(id)
+      if (id <= 0) continue
+      if (root.blockOf(id) === root.block) {
+        if (ids.indexOf(id) === -1) ids.push(id)
+      } else if (values[i].monitor && values[i].monitor.name === root.monitorName) {
+        guests.push(id)
+      }
     }
     ids.sort(function(left, right) { return left - right })
-    return ids
+    guests.sort(function(left, right) { return left - right })
+    return ids.concat(guests)
   }
 
+  // Same-block switch uses Omarchy's own slot-based dispatcher (keeps
+  // Hyprland's per-monitor numbering intact); anything else -- a guest,
+  // or any host where root.blocks never populated -- addresses the
+  // workspace by its real global id exactly as this always has.
   function focusWorkspace(id) {
-    if (!root.bar) return
-    root.bar.run("hyprctl dispatch " + Util.shellQuote("hl.dsp.focus({ workspace = \"" + id + "\" })"))
+    if (Object.keys(root.blocks).length > 0 && root.blockOf(id) === root.block) {
+      Hyprland.dispatch("o.workspaces.focus(" + root.slotOf(id) + ", \"" + root.monitorName + "\")")
+    } else {
+      Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + id + "\" })")
+    }
   }
 
   // Scroll-to-switch: direction -1 steps to the previous workspace in the
@@ -78,11 +156,28 @@ BarWidget {
   function cycleWorkspace(direction) {
     var ids = root.workspaceIds()
     if (ids.length === 0) return
-    var current = Hyprland.focusedWorkspace
-    var idx = current === null ? -1 : ids.indexOf(current.id)
+    var idx = ids.indexOf(root.activeWorkspaceId())
     if (idx === -1) idx = 0
     var next = (idx + direction + ids.length) % ids.length
     root.focusWorkspace(ids[next])
+  }
+
+  // Quickshell credits every workspace switch to the focused monitor
+  // (the event itself doesn't say which monitor switched) and misses
+  // the workspace a monitor falls back to when its own moves away --
+  // same gap the native widget's own comment describes. Ask Hyprland
+  // directly after any event that could leave our own monitor/block
+  // reads stale, rather than trusting the bindings to have caught up.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      if (name === "configreloaded" || name === "moveworkspacev2" || name === "changeworkspaceid"
+        || (name === "workspacev2" && root.monitor !== null && root.monitor.focused)) {
+        Hyprland.refreshMonitors()
+        Hyprland.refreshWorkspaces()
+      }
+    }
   }
 
   // The one resolved color for "active, or has real content" -- see
@@ -118,7 +213,7 @@ BarWidget {
 
         readonly property var workspace: root.workspaceById(modelData)
         readonly property bool occupied: workspace !== null && workspace.toplevels.values.length > 0
-        readonly property bool focused: Hyprland.focusedWorkspace !== null && Hyprland.focusedWorkspace.id === modelData
+        readonly property bool focused: root.activeWorkspaceId() === modelData
 
         width: focused ? root.pillWidth : root.dotSize
         height: root.dotSize

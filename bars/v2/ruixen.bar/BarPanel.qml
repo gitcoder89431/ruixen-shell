@@ -61,7 +61,6 @@ PanelWindow {
   // physical pixel FrameWindow's own edge actually lands on, it's
   // already covered by this window's own matching-color paint before
   // it could ever show through as a wallpaper sliver.
-  visible: !remapGuard.remapping
   exclusionMode: barWindow.barRoot.barHidden ? ExclusionMode.Ignore : ExclusionMode.Normal
   // + seamOverlap, top position only -- margin.top below only gives up
   // those pixels when position === "top" (see its own comment), so
@@ -75,10 +74,15 @@ PanelWindow {
     ? (44 - barWindow.barRoot.frameInset + (barWindow.barRoot.position === "top" ? barWindow.barRoot.seamOverlap : 0))
     : barWindow.barRoot.notchClearance
 
-  ScreenMoveRemap {
-    id: remapGuard
-    window: barWindow
-  }
+  // No remap workaround here anymore (Omarchy issue #116): this used to
+  // wrap qs.Ui.ScreenMoveRemap, unmapping/remapping this window whenever
+  // its screen's origin moved, to work around Hyprland leaving layer
+  // surfaces at a moved monitor's old position. Hyprland 0.57 fixed that
+  // natively (confirmed via omacom/omarchy PR #17229, which dropped the
+  // same workaround from the stock bar) -- a plain PanelWindow now just
+  // follows its monitor on its own. The type itself is gone from
+  // qs.Ui as of Omarchy 4.6, so keeping this would be a hard QML import
+  // failure, not a quiet behavior change.
 
   margins {
     top: barWindow.barRoot.barHidden && barWindow.barRoot.position === "top" ? -barWindow.barRoot.barSize : (barWindow.barRoot.position === "top" ? barWindow.barRoot.contentTopInset - (barWindow.barRoot.docked ? barWindow.barRoot.seamOverlap : 0) : 0)
